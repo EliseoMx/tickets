@@ -52,7 +52,7 @@ flowchart TD
 - **Imágenes en tickets**: hasta 3 por envío, 5MB cada una, almacenadas **en el propio servidor** (carpeta `media/tickets/<empresa>/<ticket>/adjuntos/`), organizadas por empresa y ticket. Nunca se borran, quedan como referencia permanente. Cada archivo recibe un nombre único (fecha y hora completas + identificador aleatorio) para que dos archivos nunca puedan pisarse entre sí.
 - **Cierre con confirmación del cliente**: nunca se cierra un ticket de forma directa al marcarlo "Cerrado"; siempre pasa por la etapa de confirmación. El auto-cierre por vencimiento se revisa cada vez que soporte carga la bandeja de tickets (no es un cron real).
 - **PDF de cierre**: se genera con `reportlab` y se guarda en el propio servidor (carpeta `media/tickets/<empresa>/<ticket>/cierre/`), y se adjunta directo en el correo (no se expone ningún link público desde la app).
-- **Correo de cierre**: vía Gmail SMTP. Va al cliente y al agente que atendió; en copia el contacto alternativo si es un correo válido; en copia oculta siempre la dirección configurada en `EMAIL_BCC_CIERRE`.
+- **Correo de cierre**: vía SMTP configurable (por default Gmail; ver "Configurar el correo saliente"). Va al cliente y al agente que atendió; en copia el contacto alternativo si es un correo válido; en copia oculta siempre la dirección configurada en `EMAIL_BCC_CIERRE`.
 - **Filtros y exportación**: cada tabla tiene una fila de filtros (uno por columna, con los valores reales encontrados) más un buscador general. Los botones de exportar (CSV/Excel) exportan exactamente lo que está filtrado/visible en pantalla, no la tabla completa. El Excel es un `.xlsx` real, generado en el navegador sin dependencias externas.
 - **Zona horaria**: la base de datos guarda todo en UTC. Un middleware (`tickets/middleware.py`) detecta la zona horaria del navegador de cada visitante (vía cookie) y localiza automáticamente todas las fechas mostradas y exportadas — sin tocar cómo se almacenan.
 - **Reloj y versión del sistema**: en el header de cada pantalla se muestra la hora en vivo con su zona horaria, y debajo la versión del sistema (`v<commits> (<hash>)`), calculada automáticamente desde el historial de git — avanza sola con cada commit/merge.
@@ -85,7 +85,7 @@ Estas variables son opcionales (si no se definen, se usan los valores entre par�
 
 - **Backend**: Django 5.2, SQLite (desarrollo).
 - **Imágenes y PDFs**: almacenamiento local en el propio servidor (carpeta `media/`).
-- **Correo**: SMTP (Gmail).
+- **Correo**: SMTP configurable desde el `.env` (tu propio servidor primero; Gmail como respaldo por default).
 - **Seguridad**: `django-axes` (bloqueo de login).
 - **Frontend**: HTML/CSS/JS simple por plantilla, sin frameworks ni build step.
 
@@ -107,7 +107,8 @@ Estas variables son opcionales (si no se definen, se usan los valores entre par�
   ```
   git --version
   ```
-- Un correo de Gmail con **contraseña de aplicación** (no la contraseña normal) para el envío de correos.
+- Una cuenta de correo con acceso SMTP para el envío de correos: la de tu propia organización (ej. `soporte@aicap.mx`)
+  o, si no configuras otra, un Gmail con **contraseña de aplicación** (no la contraseña normal).
 
 ### 2. Descargar el proyecto
 
@@ -147,7 +148,8 @@ pip install -r requirements.txt
 ### 4. Configurar las variables de entorno
 
 Copia `.env.example` a un archivo nuevo llamado `.env` (en la raíz del proyecto) y completa:
-   - `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` (contraseña de aplicación de Gmail)
+   - `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` (usuario y contraseña SMTP; en Gmail, una contraseña de aplicación)
+   - `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`/`EMAIL_USE_SSL`, `EMAIL_FROM`, `EMAIL_TIMEOUT` (opcionales; ver "Configurar el correo saliente")
    - `EMAIL_BCC_CIERRE` (correo que siempre recibe copia oculta al cerrar un ticket)
    - `ADMIN_PROTEGIDO_USERNAME`, `ADMIN_PROTEGIDO_EMAIL`, `ADMIN_PROTEGIDO_TELEFONO`, `ADMIN_PROTEGIDO_PASSWORD`
      (opcional pero recomendado: datos de la cuenta protegida que se crea sola; nunca subir estos valores a git)
@@ -194,6 +196,32 @@ Lista (separada por comas) de los dominios o IPs desde los que se puede servir e
 protección contra cierto tipo de ataques que falsifican el encabezado `Host` de la petición. En desarrollo
 local basta con `127.0.0.1,localhost` (ya viene así en el `.env.example`). En producción, agrega aquí el
 dominio real (ej. `ALLOWED_HOSTS=midominio.com,www.midominio.com`).
+
+#### Configurar el correo saliente
+
+El sistema manda por correo el cierre de tickets, los avisos de actualización y las contraseñas. Usa dos
+opciones, en este orden:
+
+1. **Tu propio servidor SMTP** (primera opción): si defines `EMAIL_HOST` en el `.env`, se usa ese servidor.
+2. **Gmail** (segunda opción): si `EMAIL_HOST` está vacío, se usa `smtp.gmail.com` por el puerto 587 con TLS.
+
+Ejemplo para enviar desde `soporte@aicap.mx` (los datos te los da quien administra ese correo):
+
+```
+EMAIL_HOST=mail.aicap.mx
+EMAIL_PORT=587
+EMAIL_USE_TLS=True
+EMAIL_HOST_USER=soporte@aicap.mx
+EMAIL_HOST_PASSWORD=la-contraseña-de-esa-cuenta
+EMAIL_FROM=soporte@aicap.mx
+```
+
+- Con cifrado SSL (puerto 465) pon `EMAIL_USE_SSL=True` en vez de `EMAIL_USE_TLS`; el puerto se ajusta solo si no lo defines.
+- `EMAIL_FROM` es el remitente que ve quien recibe el correo; si lo dejas vacío se usa `EMAIL_HOST_USER`.
+- `EMAIL_TIMEOUT` (default 20 segundos) evita que un servidor de correo caído deje la pantalla colgada.
+- Para que los correos no caigan en spam, el dominio debe tener SPF, DKIM y DMARC bien configurados, y la cuenta
+  debe tener habilitado el envío SMTP autenticado (en Microsoft 365 viene desactivado por default).
+- Después de cambiar el `.env`, reinicia el sistema (el servicio de Waitress) para que tome los cambios.
 
 ### 5. Preparar la base de datos y arrancar
 
