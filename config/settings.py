@@ -179,14 +179,26 @@ STORAGES = {
 }
 STATICFILES_STORAGE = 'django.contrib.staticfiles.storage.StaticFilesStorage'
 
-# Envío de correos (aviso de cierre de tickets) vía Gmail SMTP
+# Envío de correos (cierre de tickets, avisos, contraseñas).
+# Primera opción: lo que se defina en el .env (EMAIL_HOST, EMAIL_PORT, EMAIL_USE_SSL,
+# EMAIL_USE_TLS, EMAIL_FROM). Segunda opción (si no se define nada): Gmail SMTP.
+def _env_bool(nombre, por_defecto):
+    valor = os.environ.get(nombre, '').strip().lower()
+    if not valor:
+        return por_defecto
+    return valor in ('1', 'true', 'yes', 'si', 'sí')
+
+
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
-EMAIL_HOST = 'smtp.gmail.com'
-EMAIL_PORT = 587
-EMAIL_USE_TLS = True
+EMAIL_HOST = os.environ.get('EMAIL_HOST', '').strip() or 'smtp.gmail.com'
+EMAIL_USE_SSL = _env_bool('EMAIL_USE_SSL', False)  # puerto típico: 465
+EMAIL_USE_TLS = False if EMAIL_USE_SSL else _env_bool('EMAIL_USE_TLS', True)  # puerto típico: 587 (SSL y TLS son excluyentes)
+EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '').strip() or (465 if EMAIL_USE_SSL else 587))
+EMAIL_TIMEOUT = int(os.environ.get('EMAIL_TIMEOUT', '').strip() or 20)  # evita que un servidor caído deje colgada la petición
 EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD')
-DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
+# Remitente visible. Si no se define, se usa el usuario SMTP (caso Gmail).
+DEFAULT_FROM_EMAIL = os.environ.get('EMAIL_FROM', '').strip() or EMAIL_HOST_USER
 EMAIL_BCC_CIERRE = os.environ.get('EMAIL_BCC_CIERRE')
 
 # Liga pública donde vive el sistema (usada en correos, ej. bienvenida)
