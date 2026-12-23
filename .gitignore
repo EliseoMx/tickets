@@ -13,3 +13,6 @@ Thumbs.db
 # Configuracion local de Claude Code (rutas de cada maquina; no va en el repo)
 .claude/
 CLAUDE.md
+# Configuracion y claves del despliegue con Docker (no van en el repo)
+tickets.env
+docker.env
