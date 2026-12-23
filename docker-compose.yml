@@ -1,0 +1,88 @@
+# Sistema de tickets: SQL Server + Django (Waitress) + Nginx
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Express          # edición gratuita
+      TZ: America/Mexico_City
+    env_file:
+      - path: docker.env          # MSSQL_SA_PASSWORD
+        format: raw
+    volumes:
+      - mssql_datos:/var/opt/mssql   # los datos sobreviven
+    # SIN "ports": solo la app puede hablar con SQL Server
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b -o /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  # Crea la base de datos y el usuario de la app (una vez; si ya existen, no hace nada)
+  mssql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    env_file:
+      - path: docker.env
+        format: raw
+    environment:
+      DB_NAME: tickets_db
+      DB_USER: tickets_app
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        /opt/mssql-tools18/bin/sqlcmd -C -b -S mssql -U sa -P "$$MSSQL_SA_PASSWORD" -Q "
+        IF DB_ID('$$DB_NAME') IS NULL CREATE DATABASE [$$DB_NAME];
+        IF SUSER_ID('$$DB_USER') IS NULL CREATE LOGIN [$$DB_USER] WITH PASSWORD = '$$DB_PASSWORD', CHECK_POLICY = OFF;
+        ELSE ALTER LOGIN [$$DB_USER] WITH PASSWORD = '$$DB_PASSWORD';
+        " && /opt/mssql-tools18/bin/sqlcmd -C -b -S mssql -U sa -P "$$MSSQL_SA_PASSWORD" -d "$$DB_NAME" -Q "
+        IF USER_ID('$$DB_USER') IS NULL CREATE USER [$$DB_USER] FOR LOGIN [$$DB_USER];
+        ALTER ROLE db_owner ADD MEMBER [$$DB_USER];
+        " && echo 'Base de datos lista'
+    depends_on:
+      mssql:
+        condition: service_healthy
+    restart: "no"
+
+  web:
+    build: .
+    env_file:
+      - path: tickets.env         # tu .env de Windows (correo, admin protegido, etc.)
+        format: raw
+        required: false
+      - path: docker.env          # contraseña de la BD (gana sobre tickets.env)
+        format: raw
+    environment:
+      # Esto siempre gana sobre los archivos de arriba
+      DB_ENGINE: mssql
+      DB_NAME: tickets_db
+      DB_USER: tickets_app
+      DB_HOST: mssql
+      DB_PORT: "1433"
+      DB_ODBC_DRIVER: ODBC Driver 18 for SQL Server
+      DEBUG: "False"
+    volumes:
+      - media:/app/media               # imágenes y PDFs de tickets (permanentes)
+      - staticfiles:/app/staticfiles
+      - ./.git:/app/.git:ro            # para mostrar la versión en el header
+    depends_on:
+      mssql-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "127.0.0.1:8001:80"            # solo dentro del servidor
+    volumes:
+      - ./deploy/docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - staticfiles:/staticfiles:ro
+    depends_on:
+      - web
+    restart: unless-stopped
+
+volumes:
+  mssql_datos:
+  media:
+  staticfiles:
