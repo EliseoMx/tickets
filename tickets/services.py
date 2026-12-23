@@ -2,12 +2,16 @@ import os
 from io import BytesIO
 
 from django.conf import settings
+from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.core.mail import EmailMessage
 from django.core.validators import validate_email
 from django.template.loader import render_to_string
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
 from xhtml2pdf import pisa
 
 
@@ -31,6 +35,33 @@ def enviar_correo_bienvenida(usuario, pin):
         f'PIN de acceso: {pin}\n\n'
         f'Puedes ingresar aquí: {liga}\n\n'
         'Te recomendamos guardar tu PIN en un lugar seguro.\n\n'
+        f'Saludos,\nEquipo de soporte {settings.NOMBRE_SISTEMA}'
+    )
+    correo = EmailMessage(asunto, cuerpo, settings.DEFAULT_FROM_EMAIL, [usuario.email])
+    correo.send(fail_silently=False)
+    return True
+
+
+def enviar_correo_liga_restablecimiento(usuario):
+    """Liga de un solo uso para elegir un PIN nuevo. El PIN actual sigue sirviendo hasta usarla."""
+    if not usuario.email:
+        return False
+
+    # Se arma con SITE_URL y no con el Host de la petición, que lo puede falsificar quien la hace.
+    # reverse() ya incluye la subruta (URL_PREFIX), si hay.
+    ruta = reverse('restablecer_con_liga', kwargs={
+        'uidb64': urlsafe_base64_encode(force_bytes(usuario.pk)),
+        'token': default_token_generator.make_token(usuario),
+    })
+    liga = f'{settings.SITE_URL.rstrip("/")}{ruta}'
+    minutos = settings.PASSWORD_RESET_TIMEOUT // 60
+    asunto = f'Restablece tu contraseña - {settings.NOMBRE_SISTEMA}'
+    cuerpo = (
+        f'Hola {usuario.username},\n\n'
+        'Recibimos una solicitud para restablecer tu contraseña (PIN de acceso).\n\n'
+        f'Elige una nueva aquí: {liga}\n\n'
+        f'La liga sirve una sola vez y vence en {minutos} minutos.\n\n'
+        'Si tú no la pediste, ignora este correo: tu contraseña actual sigue funcionando.\n\n'
         f'Saludos,\nEquipo de soporte {settings.NOMBRE_SISTEMA}'
     )
     correo = EmailMessage(asunto, cuerpo, settings.DEFAULT_FROM_EMAIL, [usuario.email])

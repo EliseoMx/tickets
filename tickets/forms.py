@@ -90,7 +90,25 @@ class CrearUsuarioForm(forms.ModelForm):
         return usuario
 
 
-class CambiarPasswordForm(forms.Form):
+class NuevoPinMixin:
+    """Valida nueva_password (4 números) y que coincida con confirmar_password."""
+
+    def clean_nueva_password(self):
+        nueva_password = self.cleaned_data['nueva_password']
+        if not (nueva_password.isascii() and nueva_password.isdigit()) or len(nueva_password) != 4:
+            raise forms.ValidationError('La contraseña debe ser exactamente 4 números.')
+        return nueva_password
+
+    def clean(self):
+        cleaned_data = super().clean()
+        nueva_password = cleaned_data.get('nueva_password')
+        confirmar_password = cleaned_data.get('confirmar_password')
+        if nueva_password and confirmar_password and nueva_password != confirmar_password:
+            self.add_error('confirmar_password', 'Las contraseñas no coinciden.')
+        return cleaned_data
+
+
+class CambiarPasswordForm(NuevoPinMixin, forms.Form):
     password_actual = forms.CharField(
         label='Contraseña actual',
         widget=forms.PasswordInput(attrs={'inputmode': 'numeric', 'maxlength': 4, 'autocomplete': 'current-password'}),
@@ -114,19 +132,26 @@ class CambiarPasswordForm(forms.Form):
             raise forms.ValidationError('La contraseña actual no es correcta.')
         return password_actual
 
-    def clean_nueva_password(self):
-        nueva_password = self.cleaned_data['nueva_password']
-        if not nueva_password.isdigit() or len(nueva_password) != 4:
-            raise forms.ValidationError('La contraseña debe ser exactamente 4 números.')
-        return nueva_password
 
-    def clean(self):
-        cleaned_data = super().clean()
-        nueva_password = cleaned_data.get('nueva_password')
-        confirmar_password = cleaned_data.get('confirmar_password')
-        if nueva_password and confirmar_password and nueva_password != confirmar_password:
-            self.add_error('confirmar_password', 'Las contraseñas no coinciden.')
-        return cleaned_data
+class RestablecerConLigaForm(NuevoPinMixin, forms.Form):
+    """PIN nuevo elegido desde la liga de "¿Olvidaste tu contraseña?" (no pide el actual)."""
+    nueva_password = forms.CharField(
+        label='Nueva contraseña (4 números)',
+        widget=forms.PasswordInput(attrs={'inputmode': 'numeric', 'maxlength': 4, 'autocomplete': 'new-password'}),
+    )
+    confirmar_password = forms.CharField(
+        label='Confirmar nueva contraseña',
+        widget=forms.PasswordInput(attrs={'inputmode': 'numeric', 'maxlength': 4, 'autocomplete': 'new-password'}),
+    )
+
+    def __init__(self, user, *args, **kwargs):
+        self.usuario = user
+        super().__init__(*args, **kwargs)
+
+    def save(self):
+        self.usuario.set_password(self.cleaned_data['nueva_password'])
+        self.usuario.save(update_fields=['password'])
+        return self.usuario
 
 
 class EmpresaForm(forms.ModelForm):
