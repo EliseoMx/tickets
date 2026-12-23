@@ -68,7 +68,8 @@
             Hubo demasiados intentos fallidos de inicio de sesión para "{{ username }}".
             Por seguridad, este acceso quedó bloqueado
             {% if cooloff_timedelta %}durante un rato{% endif %}.
-            Intenta de nuevo más tarde.
+            Intenta de nuevo más tarde o
+            <a href="{% url 'olvide_password' %}">restablece tu contraseña</a>.
         </p>
         <a href="{% url 'login' %}" class="volver">← Volver al inicio de sesión</a>
     </div>

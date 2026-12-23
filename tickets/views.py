@@ -1,22 +1,30 @@
 import csv
 import io
+import logging
 import mimetypes
 from datetime import timedelta
 
+from axes.utils import reset as desbloquear
+from django.conf import settings
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import update_session_auth_hash
 from django.contrib import messages
 from django.contrib.auth.hashers import make_password
-from django.http import HttpResponse, JsonResponse
-from django.db.models import Q
+from django.contrib.auth.views import PasswordResetConfirmView
+from django.http import Http404, HttpResponse, JsonResponse
+from django.urls import reverse_lazy
 from django.utils import timezone
+from django.views.static import serve
 
-from .forms import CrearUsuarioForm, EmpresaForm, EditarEmpresasForm, TicketForm, ActualizacionTicketForm, ComentarioClienteForm, CambiarPasswordForm
+from .backends import buscar_usuario
+from .forms import RestablecerConLigaForm, CrearUsuarioForm, EmpresaForm, EditarEmpresasForm, TicketForm, ActualizacionTicketForm, ComentarioClienteForm, CambiarPasswordForm
 from .models import Usuario, Empresa, Ticket, TicketActualizacion, TicketImagen, SolicitudRestablecimiento
 from .validators import validar_archivos_adjuntos
-from .services import cerrar_ticket_definitivo, cerrar_tickets_vencidos, enviar_correo_bienvenida, enviar_correo_restablecimiento, enviar_correo_cambio_password, enviar_correo_actualizacion_soporte, enviar_correo_actualizacion_cliente
+from .services import cerrar_ticket_definitivo, cerrar_tickets_vencidos, enviar_correo_bienvenida, enviar_correo_restablecimiento, enviar_correo_liga_restablecimiento, enviar_correo_cambio_password, enviar_correo_actualizacion_soporte, enviar_correo_actualizacion_cliente
 from .utils import generar_pin, dato_reservado_para_protegido
+
+logger = logging.getLogger(__name__)
 
 DIAS_LIMITE_CONFIRMACION = 3
 LIMITE_RESTABLECIMIENTOS_DIA = 3
@@ -328,18 +336,11 @@ def lista_usuarios(request):
 def olvide_password(request):
     if request.method == 'POST':
         identificador = request.POST.get('identificador', '').strip()
-        usuario = Usuario.objects.filter(
-            Q(username__iexact=identificador) | Q(email__iexact=identificador)
-        ).order_by('id').first()
-
-        mensaje_generico = (
-            'Si el usuario o correo existe, se envió un correo con la nueva contraseña.'
-        )
-
         if not identificador:
             messages.error(request, 'Ingresa tu usuario o correo electrónico.')
             return redirect('olvide_password')
 
+        usuario = buscar_usuario(identificador)
         if usuario and not usuario.protegido and usuario.is_active:
             inicio_dia = timezone.localtime(timezone.now()).replace(
                 hour=0, minute=0, second=0, microsecond=0
@@ -348,31 +349,48 @@ def olvide_password(request):
                 usuario=usuario, fecha_creacion__gte=inicio_dia
             ).count()
 
-            if solicitudes_hoy >= LIMITE_RESTABLECIMIENTOS_DIA:
-                messages.error(
-                    request,
-                    f'Ya alcanzaste el máximo de {LIMITE_RESTABLECIMIENTOS_DIA} '
-                    'restablecimientos de contraseña por día. Intenta de nuevo mañana '
-                    'o contacta a soporte.'
-                )
-                return redirect('olvide_password')
+            if solicitudes_hoy < LIMITE_RESTABLECIMIENTOS_DIA:
+                SolicitudRestablecimiento.objects.create(usuario=usuario)
+                try:
+                    enviar_correo_liga_restablecimiento(usuario)
+                except Exception:
+                    logger.exception('No se pudo enviar la liga de restablecimiento')
 
-            nueva_password = generar_pin()
-            usuario.password = make_password(nueva_password)
-            usuario.save()
-            SolicitudRestablecimiento.objects.create(usuario=usuario)
-
-            try:
-                enviar_correo_restablecimiento(usuario, nueva_password)
-            except Exception:
-                pass
-
-        messages.success(request, mensaje_generico)
+        # Siempre el mismo mensaje, también al llegar al límite: si cambiara, cualquiera
+        # podría averiguar qué usuarios existen.
+        messages.success(
+            request,
+            'Si el usuario o correo existe, te enviamos una liga para elegir una contraseña nueva. '
+            f'Se envían máximo {LIMITE_RESTABLECIMIENTOS_DIA} por día.'
+        )
         return redirect('login')
 
     return render(request, 'tickets/olvide_password.html', {
         'limite_restablecimientos': LIMITE_RESTABLECIMIENTOS_DIA,
+        'minutos_vigencia': settings.PASSWORD_RESET_TIMEOUT // 60,
     })
+
+
+class RestablecerConLigaView(PasswordResetConfirmView):
+    """Elegir un PIN nuevo desde la liga del correo. Django valida que la liga sea auténtica,
+    no haya vencido y no se haya usado, y saca el token de la URL antes de mostrar la página."""
+    form_class = RestablecerConLigaForm
+    template_name = 'tickets/restablecer_con_liga.html'
+    reset_url_token = 'nueva'
+    success_url = reverse_lazy('login')
+
+    def get_user(self, uidb64):
+        usuario = super().get_user(uidb64)
+        if usuario and (usuario.protegido or not usuario.is_active):
+            return None
+        return usuario
+
+    def form_valid(self, form):
+        respuesta = super().form_valid(form)
+        # Demostró que el correo es suyo: se le quita el bloqueo por intentos fallidos, si tenía
+        desbloquear(username=self.user.username.lower())
+        messages.success(self.request, 'Tu contraseña se cambió correctamente. Ya puedes iniciar sesión.')
+        return respuesta
 
 
 @login_required
@@ -1003,6 +1021,38 @@ def eliminar_empresa_permanente(request, empresa_id):
         )
 
     return redirect('lista_empresas')
+
+
+def puede_ver_ticket(user, ticket):
+    return ticket.cliente == user or puede_ver_tickets_de_empresa(user, ticket.empresa)
+
+
+def puede_ver_archivo(user, ruta):
+    """Los adjuntos y PDFs siguen los permisos de su ticket; los logos, los de su empresa."""
+    if user.is_superuser:
+        return True
+
+    adjunto = TicketImagen.objects.filter(imagen=ruta).first()
+    if adjunto:
+        ticket = adjunto.ticket or (adjunto.actualizacion.ticket if adjunto.actualizacion else None)
+        return bool(ticket) and puede_ver_ticket(user, ticket)
+
+    ticket = Ticket.objects.filter(pdf_cierre=ruta).first()
+    if ticket:
+        return puede_ver_ticket(user, ticket)
+
+    return user.empresas.filter(logo=ruta).exists()
+
+
+@login_required
+def servir_media(request, path):
+    """Archivos de MEDIA_URL. Sin acceso responde 404, igual que si el archivo no existiera."""
+    if not puede_ver_archivo(request.user, path):
+        raise Http404
+    respuesta = serve(request, path, document_root=settings.MEDIA_ROOT)
+    # Que ni Cloudflare ni otro intermediario guarden una copia
+    respuesta['Cache-Control'] = 'private, no-store'
+    return respuesta
 
 
 @login_required

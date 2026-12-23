@@ -253,6 +253,9 @@ LOGIN_REDIRECT_URL = 'inicio'
 LOGOUT_REDIRECT_URL = 'inicio'
 LOGIN_URL = 'login'
 
+# Vigencia de la liga de "¿Olvidaste tu contraseña?" (en segundos)
+PASSWORD_RESET_TIMEOUT = 3600  # 1 hora
+
 AUTH_USER_MODEL = 'tickets.Usuario'
 
 # La sesión expira al cerrar el navegador
@@ -269,9 +272,16 @@ AUTHENTICATION_BACKENDS = [
 
 # django-axes: bloqueo por fuerza bruta en el login.
 # Las contraseñas son un PIN de 4 dígitos (10,000 combinaciones), así que un
-# límite bajo de intentos es importante.
+# límite bajo de intentos es importante. Se cuenta por USUARIO y no por IP: así, cambiar
+# de IP no da intentos extra. AXES_USERNAME_CALLABLE hace que el usuario, su correo y las
+# variantes con mayúsculas cuenten como la misma cuenta.
 AXES_FAILURE_LIMIT = 5
 AXES_COOLOFF_TIME = timedelta(minutes=15)
-AXES_LOCKOUT_PARAMETERS = [['username', 'ip_address']]
+AXES_LOCKOUT_PARAMETERS = ['username']
+# axes sugiere agregar la IP; no hace falta: los intentos se suman por usuario (ver tickets/tests.py)
+SILENCED_SYSTEM_CHECKS = ['axes.W006']
+AXES_USERNAME_CALLABLE = 'tickets.backends.usuario_para_bloqueo'
+# Insistir durante el bloqueo no lo alarga; si no, cualquiera podría dejar fuera a alguien para siempre.
+AXES_RESET_COOL_OFF_ON_FAILURE_DURING_LOCKOUT = False
 AXES_RESET_ON_SUCCESS = True
 AXES_LOCKOUT_TEMPLATE = 'tickets/bloqueado.html'
